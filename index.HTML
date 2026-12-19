@@ -1,0 +1,1156 @@
+
+import math
+import random
+import pygame
+
+from pygame.locals import *
+from OpenGL.GL import *
+from OpenGL.GLU import *
+
+# ============================================================
+# A GIFT MADE FOR U
+# Complete single-file animated 3D bouquet
+# ============================================================
+
+WIDTH, HEIGHT = 1280, 850
+FPS = 60
+
+ROTATION_SPEED = 28.0
+random.seed(42)
+
+rotation = 0.0
+elapsed = 0.0
+paused = False
+rotation_speed = ROTATION_SPEED
+
+flowers = []
+particles = []
+code_items = []
+
+GOLD = (1.0, 0.72, 0.20)
+CYAN = (0.15, 0.80, 1.0)
+BLUE = (0.05, 0.20, 0.80)
+GREEN = (0.04, 0.30, 0.10)
+
+
+# ============================================================
+# FLOWER GENERATION
+# ============================================================
+
+def create_flowers():
+    flowers.clear()
+
+    flowers.append({
+        "type": "daylily",
+        "pos": (0, 2.65, 0),
+        "size": 0.78,
+        "angle": 0
+    })
+
+    rings = [
+        (0.95, 8, 0.69),
+        (1.55, 12, 0.58),
+        (2.10, 16, 0.49),
+        (2.45, 18, 0.40)
+    ]
+
+    for ring, (radius, count, size) in enumerate(rings):
+        for i in range(count):
+            angle = 2 * math.pi * i / count + ring * 0.21
+
+            x = math.cos(angle) * radius
+            z = math.sin(angle) * radius
+
+            y = 2.45 - radius * 0.31 + random.uniform(-0.10, 0.10)
+
+            choice = random.random()
+
+            if choice < 0.70:
+                kind = "daylily"
+            elif choice < 0.89:
+                kind = "rose"
+            else:
+                kind = "tulip"
+
+            flowers.append({
+                "type": kind,
+                "pos": (x, y, z),
+                "size": size * random.uniform(0.88, 1.10),
+                "angle": math.degrees(angle) + random.uniform(-20, 20)
+            })
+
+
+create_flowers()
+
+
+# ============================================================
+# OPENGL HELPERS
+# ============================================================
+
+def set_color(color):
+    glColor3f(*color)
+
+
+def sphere(pos, scale, color, slices=18, stacks=14):
+    glPushMatrix()
+    glTranslatef(*pos)
+    glScalef(*scale)
+
+    set_color(color)
+
+    quad = gluNewQuadric()
+    gluSphere(quad, 1, slices, stacks)
+    gluDeleteQuadric(quad)
+
+    glPopMatrix()
+
+
+def draw_line(a, b, color, width=2):
+    glDisable(GL_LIGHTING)
+
+    glLineWidth(width)
+    set_color(color)
+
+    glBegin(GL_LINES)
+    glVertex3f(*a)
+    glVertex3f(*b)
+    glEnd()
+
+    glEnable(GL_LIGHTING)
+
+
+# ============================================================
+# GENERAL PETAL MESH
+# ============================================================
+
+def draw_petal(angle, length, width, inner_color, outer_color,
+               curl=0.20, twist=0.0):
+
+    steps = 22
+
+    glBegin(GL_TRIANGLE_STRIP)
+
+    for i in range(steps):
+        t = i / (steps - 1)
+
+        shape = max(
+            0.025,
+            math.sin(math.pi * (t ** 0.78)) ** 0.75
+        )
+
+        current_width = width * shape
+
+        for side in (-1, 1):
+            w = side * current_width
+
+            a = angle + twist * t + w * 0.20
+
+            x = math.cos(a) * length * t - math.sin(a) * w
+            z = math.sin(a) * length * t + math.cos(a) * w
+
+            y = (
+                0.10 * math.sin(t * math.pi)
+                + curl * t * t
+                + 0.025 * math.sin(t * 7 + side) * t
+            )
+
+            blend = min(1.0, t * 0.9 + abs(side) * 0.06)
+
+            color = tuple(
+                inner_color[j] * (1 - blend)
+                + outer_color[j] * blend
+                for j in range(3)
+            )
+
+            set_color(color)
+            glNormal3f(0, 1, 0)
+            glVertex3f(x, y, z)
+
+    glEnd()
+
+
+# ============================================================
+# DAYLILY
+# ============================================================
+
+def draw_daylily(size):
+    glPushMatrix()
+    glScalef(size, size, size)
+
+    for i in range(6):
+        draw_petal(
+            i * math.pi / 3,
+            1.0,
+            0.31,
+            (0.36, 0.012, 0.10),
+            (1.0, 0.39, 0.12),
+            0.25,
+            0.12
+        )
+
+    for i in range(6):
+        draw_petal(
+            i * math.pi / 3 + 0.27,
+            0.76,
+            0.23,
+            (0.55, 0.015, 0.16),
+            (1.0, 0.64, 0.23),
+            0.29,
+            -0.08
+        )
+
+    sphere((0, 0.16, 0), (0.22, 0.12, 0.22), GOLD)
+
+    for i in range(6):
+        a = i * math.pi / 3
+
+        x = math.cos(a) * 0.30
+        z = math.sin(a) * 0.30
+
+        draw_line(
+            (0, 0.17, 0),
+            (x, 0.46, z),
+            (1.0, 0.78, 0.34),
+            2
+        )
+
+        sphere(
+            (x, 0.46, z),
+            (0.045, 0.035, 0.045),
+            GOLD,
+            10,
+            8
+        )
+
+    glPopMatrix()
+
+
+# ============================================================
+# ROSE - PROCEDURAL 3D BLOOM ANIMATION
+# ============================================================
+
+def draw_rose_petal(angle, length, width, bloom, layer):
+
+    steps = 26
+
+    layer_open = min(
+        1.0,
+        bloom * (0.78 + layer * 0.11)
+    )
+
+    current_length = length * (0.62 + 0.38 * layer_open)
+    current_width = width * (0.82 + 0.18 * layer_open)
+
+    base_radius = 0.025 + layer * 0.075 + layer_open * 0.055
+
+    curl = 0.42 * (1.0 - layer_open) + 0.075
+
+    inner_color = (0.13, 0.003, 0.025)
+
+    outer_colors = [
+        (0.66, 0.025, 0.15),
+        (0.88, 0.045, 0.23),
+        (1.0, 0.19, 0.39)
+    ]
+
+    outer_color = outer_colors[layer]
+
+    glBegin(GL_TRIANGLE_STRIP)
+
+    for i in range(steps):
+        t = i / (steps - 1)
+
+        shape = max(
+            0.015,
+            math.sin(math.pi * (t ** 0.72)) ** 0.72
+        )
+
+        petal_width = current_width * shape
+
+        for side in (-1, 1):
+
+            w = side * petal_width
+
+            a = (
+                angle
+                + 0.24 * math.sin(t * math.pi) * (1 - layer_open)
+                + 0.13 * t
+            )
+
+            radius = base_radius + current_length * t
+
+            x = math.cos(a) * radius - math.sin(a) * w
+            z = math.sin(a) * radius + math.cos(a) * w
+
+            y = (
+                0.08
+                + (1 - layer_open) * 0.43 * t
+                + 0.12 * math.sin(math.pi * t)
+                + curl * t * t
+                + abs(side) * shape * 0.035
+            )
+
+            blend = min(
+                1.0,
+                t * 0.85 + abs(side) * 0.12
+            )
+
+            color = tuple(
+                inner_color[j] * (1 - blend)
+                + outer_color[j] * blend
+                for j in range(3)
+            )
+
+            set_color(color)
+            glNormal3f(0, 1, 0)
+            glVertex3f(x, y, z)
+
+    glEnd()
+
+
+def draw_rose(size, bloom=1.0):
+
+    glPushMatrix()
+    glScalef(size, size, size)
+
+    layers = [
+        (5, 0.43, 0.205),
+        (7, 0.66, 0.235),
+        (9, 0.87, 0.245)
+    ]
+
+    for layer, (count, length, width) in enumerate(layers):
+
+        layer_open = min(
+            1.0,
+            bloom * (0.78 + layer * 0.11)
+        )
+
+        for i in range(count):
+
+            angle = (
+                i * 2 * math.pi / count
+                + layer * 0.38
+            )
+
+            individual_open = max(
+                0.0,
+                min(
+                    1.0,
+                    layer_open
+                    + 0.06 * math.sin(i * 2.4 + layer)
+                )
+            )
+
+            draw_rose_petal(
+                angle,
+                length,
+                width,
+                individual_open,
+                layer
+            )
+
+    center_size = 0.075 + bloom * 0.075
+
+    sphere(
+        (0, 0.17, 0),
+        (center_size, 0.11, center_size),
+        (0.30, 0.008, 0.055)
+    )
+
+    for i in range(5):
+
+        a = i * math.pi * 2 / 5
+
+        sphere(
+            (
+                math.cos(a) * 0.055,
+                0.24,
+                math.sin(a) * 0.055
+            ),
+            (0.025, 0.035, 0.025),
+            (0.95, 0.20, 0.38),
+            10,
+            8
+        )
+
+    glPopMatrix()
+
+
+# ============================================================
+# TULIP
+# ============================================================
+
+def draw_tulip(size):
+    glPushMatrix()
+    glScalef(size, size, size)
+
+    for i in range(6):
+        draw_petal(
+            i * math.pi / 3,
+            0.79,
+            0.27,
+            (0.55, 0.015, 0.10),
+            (1.0, 0.30, 0.38),
+            0.35,
+            0.06
+        )
+
+    sphere(
+        (0, 0.15, 0),
+        (0.15, 0.18, 0.15),
+        (0.90, 0.22, 0.18)
+    )
+
+    glPopMatrix()
+
+
+# ============================================================
+# FLOWER DISPLAY
+# ============================================================
+
+def draw_all_flowers(progress):
+
+    for index, flower in enumerate(flowers):
+
+        reveal = max(
+            0.0,
+            min(1.0, (progress - index * 0.008) * 2.5)
+        )
+
+        if reveal <= 0:
+            continue
+
+        x, y, z = flower["pos"]
+
+        glPushMatrix()
+        glTranslatef(x, y, z)
+
+        glRotatef(flower["angle"], 0, 1, 0)
+        glScalef(reveal, reveal, reveal)
+
+        size = flower["size"]
+
+        if flower["type"] == "daylily":
+
+            draw_daylily(size)
+
+        elif flower["type"] == "rose":
+
+            bloom = reveal * reveal * (3 - 2 * reveal)
+
+            draw_rose(size, bloom)
+
+        else:
+
+            draw_tulip(size)
+
+        glPopMatrix()
+
+
+# ============================================================
+# LEAVES
+# ============================================================
+
+def draw_leaf(length, angle):
+
+    glPushMatrix()
+    glRotatef(angle, 0, 1, 0)
+
+    glBegin(GL_TRIANGLE_STRIP)
+
+    for i in range(25):
+        t = i / 24
+        width = 0.17 * math.sin(math.pi * t)
+
+        for side in (-1, 1):
+
+            glColor3f(
+                0.025 + 0.03 * t,
+                0.17 + 0.23 * t,
+                0.045 + 0.03 * t
+            )
+
+            glVertex3f(
+                length * t,
+                0.17 * math.sin(t * math.pi) + side * width,
+                side * width * 0.35
+            )
+
+    glEnd()
+    glPopMatrix()
+
+
+def draw_stems_and_leaves():
+
+    for i, flower in enumerate(flowers):
+
+        x, y, z = flower["pos"]
+
+        base = (x * 0.35, -1.35, z * 0.35)
+        top = (x, y - 0.10, z)
+
+        draw_line(
+            base,
+            top,
+            (0.035, 0.23, 0.075),
+            3
+        )
+
+        glPushMatrix()
+
+        glTranslatef(
+            x * 0.48,
+            -0.25 + (i % 3) * 0.13,
+            z * 0.48
+        )
+
+        draw_leaf(0.75, i * 43)
+
+        glPopMatrix()
+
+
+# ============================================================
+# WRAPPER
+# ============================================================
+
+def draw_wrapper():
+
+    glPushMatrix()
+
+    glBegin(GL_QUAD_STRIP)
+
+    segments = 80
+
+    for i in range(segments + 1):
+
+        a = 2 * math.pi * i / segments
+
+        ca = math.cos(a)
+        sa = math.sin(a)
+
+        for y, radius in [
+            (-1.50, 0.48),
+            (0.65, 2.12)
+        ]:
+
+            glColor3f(0.40, 0.075, 0.23)
+            glNormal3f(ca, 0.15, sa)
+
+            glVertex3f(
+                radius * ca,
+                y,
+                radius * sa
+            )
+
+    glEnd()
+
+    glDisable(GL_LIGHTING)
+
+    glColor3f(0.88, 0.45, 0.66)
+    glLineWidth(3)
+
+    glBegin(GL_LINE_LOOP)
+
+    for i in range(90):
+
+        a = 2 * math.pi * i / 90
+
+        glVertex3f(
+            2.12 * math.cos(a),
+            0.65,
+            2.12 * math.sin(a)
+        )
+
+    glEnd()
+
+    glEnable(GL_LIGHTING)
+
+    sphere(
+        (0, -0.76, 0.49),
+        (0.32, 0.14, 0.10),
+        (0.88, 0.34, 0.59)
+    )
+
+    sphere(
+        (-0.30, -0.73, 0.47),
+        (0.20, 0.09, 0.07),
+        (0.96, 0.54, 0.73)
+    )
+
+    sphere(
+        (0.30, -0.73, 0.47),
+        (0.20, 0.09, 0.07),
+        (0.96, 0.54, 0.73)
+    )
+
+    glPopMatrix()
+
+
+# ============================================================
+# BUTTERFLY
+# ============================================================
+
+def draw_butterfly_wing(angle, color):
+
+    glPushMatrix()
+
+    glRotatef(angle, 0, 0, 1)
+
+    sphere(
+        (0, 0.34, 0),
+        (0.23, 0.38, 0.045),
+        color
+    )
+
+    sphere(
+        (0, 0.63, 0),
+        (0.16, 0.20, 0.04),
+        (0.025, 0.08, 0.40)
+    )
+
+    sphere(
+        (0.02, 0.38, 0.05),
+        (0.04, 0.15, 0.015),
+        CYAN,
+        10,
+        8
+    )
+
+    glPopMatrix()
+
+
+def draw_butterfly(x, y, z, t):
+
+    glPushMatrix()
+    glTranslatef(x, y, z)
+
+    sphere(
+        (0, 0, 0),
+        (0.045, 0.30, 0.05),
+        (0.015, 0.015, 0.055)
+    )
+
+    sphere(
+        (0, 0.29, 0),
+        (0.07, 0.07, 0.07),
+        (0.015, 0.02, 0.10)
+    )
+
+    draw_line(
+        (0, 0.34, 0),
+        (-0.13, 0.55, 0.02),
+        CYAN,
+        2
+    )
+
+    draw_line(
+        (0, 0.34, 0),
+        (0.13, 0.55, 0.02),
+        CYAN,
+        2
+    )
+
+    flap = math.sin(t * 12) * 35
+
+    draw_butterfly_wing(
+        flap,
+        (0.025, 0.12, 0.60)
+    )
+
+    draw_butterfly_wing(
+        -flap,
+        (0.04, 0.25, 0.90)
+    )
+
+    glPopMatrix()
+
+
+def butterfly_position(t):
+
+    angle = t * 0.85
+    radius = 3.15
+
+    x = math.cos(angle) * radius
+    z = math.sin(angle) * radius
+
+    y = 2.10 + math.sin(t * 2.0) * 0.45
+
+    if t > 16:
+
+        landing = min(1.0, (t - 16) / 3.0)
+
+        x *= (1 - landing)
+        z *= (1 - landing)
+
+        y = y * (1 - landing) + 3.65 * landing
+
+    return x, y, z
+
+
+# ============================================================
+# PARTICLES
+# ============================================================
+
+def spawn_particle(x, y, z):
+
+    particles.append({
+        "pos": [x, y, z],
+        "vel": [
+            random.uniform(-0.40, 0.40),
+            random.uniform(-0.20, 0.40),
+            random.uniform(-0.40, 0.40)
+        ],
+        "life": random.uniform(0.5, 1.5),
+        "size": random.uniform(3, 7)
+    })
+
+    if len(particles) > 350:
+        particles.pop(0)
+
+
+def update_particles(dt):
+
+    for p in particles[:]:
+
+        p["life"] -= dt
+
+        for i in range(3):
+            p["pos"][i] += p["vel"][i] * dt
+
+        if p["life"] <= 0:
+            particles.remove(p)
+
+
+def draw_particles():
+
+    glDisable(GL_LIGHTING)
+    glDisable(GL_DEPTH_TEST)
+
+    glPointSize(5)
+
+    glBegin(GL_POINTS)
+
+    for p in particles:
+
+        alpha = max(0, min(1, p["life"]))
+
+        glColor4f(0.30, 0.75, 1.0, alpha)
+        glVertex3f(*p["pos"])
+
+    glEnd()
+
+    glEnable(GL_DEPTH_TEST)
+    glEnable(GL_LIGHTING)
+
+
+# ============================================================
+# VISIBLE PROGRAMMING CODE
+# ============================================================
+
+CODE_LINES = [
+    "def create_bouquet():",
+    "flowers = [daylily, rose, tulip]",
+    "butterfly.fly(around='flowers')",
+    "rotation = 360",
+    "for petal in flower:",
+    "    glow(petal, color='pink')",
+    "if butterfly.lands():",
+    "    sparkle.activate()",
+    "import love",
+    "while True: bloom()",
+    "010101 110010 101101",
+    "{ beautiful: True }",
+    "const flower = 'Aya';",
+    "render(beauty, light, dreams)",
+    "particles.emit(color='cyan')",
+    "return 'Always Bloom'",
+    "class Daylily(Flower):",
+    "    petals = 6",
+    "    color = 'sunset'",
+    "rotate(y_axis, 360)",
+    "< / >  { }  [ ]  0101",
+    "def make_someone_smile():",
+    "    return flowers + magic",
+    "bouquet.render(realistic=True)",
+    "glow.intensity = 1.0"
+]
+
+
+def create_code_items():
+
+    code_items.clear()
+
+    for i in range(38):
+
+        code_items.append({
+            "text": random.choice(CODE_LINES),
+            "x": random.randint(15, WIDTH - 270),
+            "y": random.randint(30, HEIGHT - 30),
+            "speed": random.uniform(7, 25),
+            "phase": random.uniform(0, math.pi * 2),
+            "color": random.choice([
+                (95, 170, 255),
+                (175, 105, 255),
+                (75, 220, 230),
+                (235, 120, 210)
+            ])
+        })
+
+
+create_code_items()
+
+
+def draw_text_gl(text, x, y, font, color):
+
+    surface = font.render(text, True, color)
+
+    width = surface.get_width()
+    height = surface.get_height()
+
+    pixels = pygame.image.tostring(
+        surface,
+        "RGBA",
+        True
+    )
+
+    glRasterPos2f(
+        x,
+        HEIGHT - y - height
+    )
+
+    glDrawPixels(
+        width,
+        height,
+        GL_RGBA,
+        GL_UNSIGNED_BYTE,
+        pixels
+    )
+
+
+def draw_code_overlay(font, small_font, t):
+
+    glMatrixMode(GL_PROJECTION)
+    glPushMatrix()
+    glLoadIdentity()
+
+    glOrtho(
+        0,
+        WIDTH,
+        0,
+        HEIGHT,
+        -1,
+        1
+    )
+
+    glMatrixMode(GL_MODELVIEW)
+    glPushMatrix()
+    glLoadIdentity()
+
+    glDisable(GL_LIGHTING)
+    glDisable(GL_DEPTH_TEST)
+    glDisable(GL_TEXTURE_2D)
+
+    glPixelStorei(
+        GL_UNPACK_ALIGNMENT,
+        1
+    )
+
+    for item in code_items:
+
+        item["y"] -= item["speed"] / FPS
+
+        if item["y"] < -35:
+
+            item["y"] = HEIGHT + random.randint(10, 120)
+            item["x"] = random.randint(10, WIDTH - 270)
+
+        pulse = 0.70 + 0.30 * math.sin(
+            t * 2 + item["phase"]
+        )
+
+        color = tuple(
+            max(0, min(255, int(c * pulse)))
+            for c in item["color"]
+        )
+
+        draw_text_gl(
+            item["text"],
+            int(item["x"]),
+            int(item["y"]),
+            small_font,
+            color
+        )
+
+    draw_text_gl(
+        "A GIFT MADE FOR U",
+        WIDTH // 2 - 180,
+        25,
+        font,
+        (185, 145, 255)
+    )
+
+    draw_text_gl(
+        "FLOWERS // PARTICLES // INFINITE BEAUTY",
+        WIDTH // 2 - 190,
+        65,
+        small_font,
+        (100, 190, 235)
+    )
+
+    glEnable(GL_DEPTH_TEST)
+    glEnable(GL_LIGHTING)
+
+    glPopMatrix()
+
+    glMatrixMode(GL_PROJECTION)
+    glPopMatrix()
+
+    glMatrixMode(GL_MODELVIEW)
+
+
+# ============================================================
+# CAMERA AND LIGHTING
+# ============================================================
+
+def setup_lighting():
+
+    glEnable(GL_LIGHTING)
+    glEnable(GL_LIGHT0)
+    glEnable(GL_COLOR_MATERIAL)
+
+    glColorMaterial(
+        GL_FRONT_AND_BACK,
+        GL_AMBIENT_AND_DIFFUSE
+    )
+
+    glLightfv(
+        GL_LIGHT0,
+        GL_POSITION,
+        (5, 8, 8, 1)
+    )
+
+    glLightfv(
+        GL_LIGHT0,
+        GL_DIFFUSE,
+        (1, 0.85, 0.90, 1)
+    )
+
+    glLightfv(
+        GL_LIGHT0,
+        GL_AMBIENT,
+        (0.32, 0.32, 0.40, 1)
+    )
+
+    glEnable(GL_DEPTH_TEST)
+    glEnable(GL_NORMALIZE)
+
+    glShadeModel(GL_SMOOTH)
+
+
+def setup_camera():
+
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+
+    gluPerspective(
+        45,
+        WIDTH / HEIGHT,
+        0.1,
+        100
+    )
+
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+
+    gluLookAt(
+        0, 4.5, 10.5,
+        0, 0.9, 0,
+        0, 1, 0
+    )
+
+
+# ============================================================
+# SCENE RENDERING
+# ============================================================
+
+def render_scene(t, dt):
+
+    global rotation
+
+    glClearColor(
+        0.018,
+        0.012,
+        0.045,
+        1
+    )
+
+    glClear(
+        GL_COLOR_BUFFER_BIT |
+        GL_DEPTH_BUFFER_BIT
+    )
+
+    setup_camera()
+
+    glPushMatrix()
+
+    rotation = (
+        rotation + rotation_speed * dt
+    ) % 360
+
+    glRotatef(
+        rotation,
+        0,
+        1,
+        0
+    )
+
+    progress = min(1.0, t / 9.0)
+
+    draw_wrapper()
+
+    if progress > 0.05:
+        draw_stems_and_leaves()
+
+    draw_all_flowers(progress)
+    draw_particles()
+
+    glPopMatrix()
+
+    bx, by, bz = butterfly_position(t)
+
+    draw_butterfly(
+        bx,
+        by,
+        bz,
+        t
+    )
+
+
+# ============================================================
+# INITIALIZATION
+# ============================================================
+
+def initialize():
+
+    pygame.init()
+
+    pygame.display.set_caption(
+        "A Gift Made For U - 3D Bouquet"
+    )
+
+    pygame.display.gl_set_attribute(
+        pygame.GL_DOUBLEBUFFER,
+        1
+    )
+
+    screen = pygame.display.set_mode(
+        (WIDTH, HEIGHT),
+        DOUBLEBUF | OPENGL
+    )
+
+    pygame.font.init()
+
+    setup_lighting()
+
+    glEnable(GL_BLEND)
+
+    glBlendFunc(
+        GL_SRC_ALPHA,
+        GL_ONE_MINUS_SRC_ALPHA
+    )
+
+    return screen
+
+
+# ============================================================
+# MAIN LOOP
+# ============================================================
+
+def main():
+
+    global elapsed, paused
+    global rotation, rotation_speed
+
+    initialize()
+
+    clock = pygame.time.Clock()
+
+    font = pygame.font.SysFont(
+        "consolas",
+        27,
+        bold=True
+    )
+
+    small_font = pygame.font.SysFont(
+        "consolas",
+        15
+    )
+
+    running = True
+
+    while running:
+
+        dt = min(
+            clock.tick(FPS) / 1000.0,
+            0.05
+        )
+
+        for event in pygame.event.get():
+
+            if event.type == QUIT:
+                running = False
+
+            elif event.type == KEYDOWN:
+
+                if event.key == K_ESCAPE:
+                    running = False
+
+                elif event.key == K_SPACE:
+                    paused = not paused
+
+                elif event.key == K_r:
+
+                    elapsed = 0
+                    rotation = 0
+                    particles.clear()
+
+                elif event.key == K_UP:
+                    rotation_speed += 5
+
+                elif event.key == K_DOWN:
+
+                    rotation_speed = max(
+                        0,
+                        rotation_speed - 5
+                    )
+
+        if not paused:
+
+            elapsed += dt
+
+            bx, by, bz = butterfly_position(elapsed)
+
+            if random.random() < 0.8:
+                spawn_particle(bx, by, bz)
+
+            update_particles(dt)
+
+        render_scene(
+            elapsed,
+            dt if not paused else 0
+        )
+
+        draw_code_overlay(
+            font,
+            small_font,
+            elapsed
+        )
+
+        pygame.display.flip()
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    main()
